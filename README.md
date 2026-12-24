@@ -12,7 +12,7 @@ Run Windows programs on Apple Silicon Macs using open source parts:
 Needs Xcode, Rosetta and `brew install bison`. Uses about 4 GB in `vendor/`.
 
     scripts/fetch.sh              # download pinned, checksummed components
-    scripts/build-driver.sh       # build only winemac.so
+    scripts/build-driver.sh       # build only the two patched files
     scripts/assemble-runtime.sh   # create runtime/
     tests/run.sh                  # Direct3D 11 test, 64- and 32-bit
 
@@ -27,11 +27,15 @@ Needs Xcode, Rosetta and `brew install bison`. Uses about 4 GB in `vendor/`.
 Bottles live in `~/Library/Application Support/OpenBottle/bottles`.
 Per-bottle settings go in `openbottle.env` inside the bottle.
 
-## Why the patch
+## Why the patches
 
 Stock Wine hides the Mac driver functions DXMT needs, and Wine 11 changed the
 window data layout DXMT expects. `dxmt.c` exports a `macdrv_functions` table that
 gives DXMT a managed client surface and keeps it in step with window changes.
+
+Wine also can't show drawing done by a separate GPU process, which leaves Steam's
+sign-in window black. The second patch adds `OPENBOTTLE_APPEND_ARGS`, for example
+`steamwebhelper.exe=--in-process-gpu`, which the Steam commands set automatically.
 
 ## Limits
 

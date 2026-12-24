@@ -9,6 +9,7 @@ out=$root/runtime/wine-11.23-dxmt-0.81
 mkdir -p "$root/runtime"
 cp -cR "$src" "$out"          # APFS clone: takes almost no extra space
 cp "$v/wine-build/dlls/winemac.drv/winemac.so" "$out/lib/wine/x86_64-unix/winemac.so"
+cp "$v/wine-build/dlls/kernelbase/x86_64-windows/kernelbase.dll" "$out/lib/wine/x86_64-windows/"
 cp "$dxmt/x86_64-unix/winemetal.so" "$out/lib/wine/x86_64-unix/"
 for arch in x86_64 i386; do
   for dll in d3d11 dxgi d3d10core winemetal; do

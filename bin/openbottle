@@ -7,6 +7,8 @@ runtime=${OPENBOTTLE_RUNTIME:-$root/runtime/wine-11.23-dxmt-0.81}
 home=${OPENBOTTLE_HOME:-$HOME/Library/Application Support/OpenBottle}
 steam_url=https://cdn.cloudflare.steamstatic.com/client/installer/SteamSetup.exe
 steam_dir='drive_c/Program Files (x86)/Steam'
+# Wine can't show drawing done by a separate GPU process, which leaves Steam black.
+steam_args='steamwebhelper.exe=--in-process-gpu'
 
 die() { echo "openbottle: $*" >&2; exit 1; }
 usage() { cat <<USAGE
@@ -33,6 +35,7 @@ use() {
 }
 need() { use "${1:-}"; [ -f "$WINEPREFIX/system.reg" ] || die "no bottle named '$1' (try: openbottle create $1)"; }
 wine() {
+  local settings=""
   export WINEDEBUG=${OPENBOTTLE_DEBUG:--all}
   export MVK_CONFIG_LOG_LEVEL=${MVK_CONFIG_LOG_LEVEL:-1} DXMT_LOG_LEVEL=${DXMT_LOG_LEVEL:-error}
   # Keep Wine from adding Windows shortcuts and file associations to macOS.
@@ -40,10 +43,16 @@ wine() {
   if [ -f "$WINEPREFIX/openbottle.env" ]; then
     while IFS='=' read -r k val || [ -n "$k" ]; do
       case $k in ''|\#*) continue;; *[!A-Za-z0-9_]*|[0-9]*) die "bad setting '$k' in openbottle.env";; esac
-      export "$k=$val"
+      export "$k=$val"; settings="$settings $k"
     done < "$WINEPREFIX/openbottle.env"
   fi
-  "$runtime/bin/wine" "$@"
+  # Pass only what Wine needs, so shell secrets don't reach Windows programs.
+  local pass=(PATH=/usr/bin:/bin:/usr/sbin:/sbin) n
+  for n in HOME USER LOGNAME TMPDIR LANG LC_ALL __CF_USER_TEXT_ENCODING OPENBOTTLE_APPEND_ARGS \
+           $(compgen -e | grep -E '^(WINE|DXMT_|MTL_|MVK_)' || true) $settings; do
+    [ -n "${!n+x}" ] && pass+=("$n=${!n}")
+  done
+  /usr/bin/env -i "${pass[@]}" "$runtime/bin/wine" "$@"
 }
 
 cmd=${1:-help}; [ $# -gt 0 ] && shift
@@ -62,9 +71,9 @@ case $cmd in
     wine "$home/cache/SteamSetup.exe" /S; "$runtime/bin/wineserver" -w
     [ -f "$WINEPREFIX/$steam_dir/steam.exe" ] || die "Steam did not install"
     echo "Steam installed";;
-  steam) need "${1:-}"; shift; [ -f "$WINEPREFIX/$steam_dir/steam.exe" ] || die "Steam isn't installed in this bottle"
+  steam) need "${1:-}"; shift; export OPENBOTTLE_APPEND_ARGS=${OPENBOTTLE_APPEND_ARGS:-$steam_args}; [ -f "$WINEPREFIX/$steam_dir/steam.exe" ] || die "Steam isn't installed in this bottle"
     wine "$WINEPREFIX/$steam_dir/steam.exe" -cef-disable-gpu -cef-disable-sandbox "$@";;
-  play) need "${1:-}"; case ${2:-} in ''|*[!0-9]*) die "play needs a numeric Steam app id";; esac
+  play) need "${1:-}"; export OPENBOTTLE_APPEND_ARGS=${OPENBOTTLE_APPEND_ARGS:-$steam_args}; case ${2:-} in ''|*[!0-9]*) die "play needs a numeric Steam app id";; esac
     wine "$WINEPREFIX/$steam_dir/steam.exe" -cef-disable-gpu -cef-disable-sandbox -applaunch "$2";;
   winecfg) need "${1:-}"; wine winecfg;;
   path) need "${1:-}"; echo "$WINEPREFIX";;

@@ -1,0 +1,62 @@
+--- a/dlls/kernelbase/process.c	2026-12-24 23:52:57
++++ b/dlls/kernelbase/process.c	2026-12-24 23:52:57
+@@ -520,6 +520,37 @@
+     return ret;
+ }
+ 
++/***********************************************************************
++ *           append_extra_args
++ *
++ * OpenBottle: OPENBOTTLE_APPEND_ARGS="app.exe=args;other.exe=args" adds arguments
++ * to matching programs. Returns a new command line, or NULL if nothing matches.
++ */
++static WCHAR *append_extra_args( const WCHAR *app_name, const WCHAR *cmdline )
++{
++    WCHAR rules[1024], *rule, *next, *args, *ret;
++    const WCHAR *base = app_name, *c;
++    DWORD len = GetEnvironmentVariableW( L"OPENBOTTLE_APPEND_ARGS", rules, ARRAY_SIZE(rules) );
++    SIZE_T size;
++
++    if (!len || len >= ARRAY_SIZE(rules)) return NULL;
++    for (c = app_name; *c; c++) if (*c == '\\' || *c == '/') base = c + 1;
++
++    for (rule = rules; rule; rule = next)
++    {
++        if ((next = wcschr( rule, ';' ))) *next++ = 0;
++        if (!(args = wcschr( rule, '=' ))) continue;
++        *args++ = 0;
++        if (wcsicmp( rule, base )) continue;
++        size = lstrlenW( cmdline ) + lstrlenW( args ) + 2;
++        if (!(ret = RtlAllocateHeap( GetProcessHeap(), 0, size * sizeof(WCHAR) ))) return NULL;
++        swprintf( ret, size, L"%s %s", cmdline, args );
++        TRACE( "%s: appended %s\n", debugstr_w(base), debugstr_w(args) );
++        return ret;
++    }
++    return NULL;
++}
++
+ /**********************************************************************
+  *           CreateProcessInternalW   (kernelbase.@)
+  */
+@@ -532,7 +563,7 @@
+ {
+     struct _PROC_THREAD_ATTRIBUTE_LIST *attrs = NULL;
+     WCHAR name[MAX_PATH];
+-    WCHAR *p, *tidy_cmdline = cmd_line;
++    WCHAR *p, *extra_cmdline, *tidy_cmdline = cmd_line;
+     RTL_USER_PROCESS_PARAMETERS *params = NULL;
+     RTL_USER_PROCESS_INFORMATION rtl_info = { 0 };
+     HANDLE debug = 0;
+@@ -579,7 +610,11 @@
+     info->hThread = info->hProcess = 0;
+     info->dwProcessId = info->dwThreadId = 0;
+ 
+-    if (!(params = create_process_params( app_name, tidy_cmdline, cur_dir, env, flags, startup_info )))
++    extra_cmdline = append_extra_args( app_name, tidy_cmdline );
++    params = create_process_params( app_name, extra_cmdline ? extra_cmdline : tidy_cmdline,
++                                    cur_dir, env, flags, startup_info );
++    RtlFreeHeap( GetProcessHeap(), 0, extra_cmdline );
++    if (!params)
+     {
+         status = STATUS_NO_MEMORY;
+         goto done;
