@@ -1,0 +1,40 @@
+# OpenBottle
+
+Run Windows programs on Apple Silicon Macs using open source parts:
+
+- **Wine 11.23** (LGPL) runs Windows programs
+- **DXMT 0.81** (LGPL) translates Direct3D 10/11 to Metal
+- **A patched Wine Mac driver** connects the two (`patches/`)
+- **`bin/openbottle`** manages bottles and Steam
+
+## Build
+
+Needs Xcode, Rosetta and `brew install bison`. Uses about 4 GB in `vendor/`.
+
+    scripts/fetch.sh              # download pinned, checksummed components
+    scripts/build-driver.sh       # build only winemac.so
+    scripts/assemble-runtime.sh   # create runtime/
+    tests/run.sh                  # Direct3D 11 test, 64- and 32-bit
+
+## Use
+
+    bin/openbottle create games
+    bin/openbottle run games /path/to/program.exe
+    bin/openbottle install-steam games
+    bin/openbottle steam games
+    bin/openbottle play games 2929250
+
+Bottles live in `~/Library/Application Support/OpenBottle/bottles`.
+Per-bottle settings go in `openbottle.env` inside the bottle.
+
+## Why the patch
+
+Stock Wine hides the Mac driver functions DXMT needs, and Wine 11 changed the
+window data layout DXMT expects. `dxmt.c` exports a `macdrv_functions` table that
+gives DXMT a managed client surface and keeps it in step with window changes.
+
+## Limits
+
+- Direct3D 12 isn't supported. Direct3D 9 uses Wine's own, slower path.
+- Everything here is Intel code and depends on Rosetta.
+- Kernel-level anti-cheat won't work.
