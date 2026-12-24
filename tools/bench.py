@@ -12,7 +12,7 @@ import ui
 def value(items, label):
     """Number to the right of a label on the same line of the overlay."""
     for i in items:
-        if i["text"].strip().lower() == label:
+        if i["text"].strip().lower().startswith(label):
             row = [j for j in items if j["x"] > i["x"] and abs(j["y"] + j["h"] / 2 - i["y"] - i["h"] / 2) < i["h"] * 0.6]
             for j in sorted(row, key=lambda j: j["x"]):
                 m = re.search(r"\d+(?:[.,]\d+)?", j["text"])
@@ -37,9 +37,12 @@ def main():
     end = time.time() + o.seconds
     try:
         while time.time() < end:
-            items = ui.read(win)
+            items = ui.read(win, (0.78, 0, 0.22, 0.31))  # only the overlay, to keep the reading cheap
             f, g = value(items, "fps"), value(items, "gpu")
-            if f is not None and f < 500:
+            ms = value(items, "frame")
+            if f is None and ms:  # the scenery can hide the label
+                f = round(1000 / ms, 2)
+            if f is not None and 1 < f < 500:
                 fps.append(f)
             if g is not None:
                 gpu.append(g)
@@ -47,7 +50,7 @@ def main():
                 m = re.fullmatch(r"(\d{3,4})\s*[x×х]\s*(\d{3,4})", i["text"].strip())
                 if m:
                     res = "x".join(m.groups())
-            time.sleep(0.5)
+            time.sleep(1)
     finally:
         if held:
             held.wait()

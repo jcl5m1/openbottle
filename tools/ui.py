@@ -6,10 +6,12 @@
   ui.py --title T click "Settings"   click matching text (waits up to --timeout)
   ui.py --title T wait "Play"        wait for text
   ui.py --title T key esc|enter|w... [seconds]
+  ui.py --title T drag -- -200 0     hold the right button and move from the middle (turns the camera)
+  ui.py --title T scroll 5           turn the scroll wheel (negative is down)
   ui.py --title T shot out.png       save a picture of that window only
 Input is only sent while the chosen window is in front.
 """
-import argparse, difflib, json, os, subprocess, sys, tempfile, time
+import argparse, difflib, json, os, struct, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HELPER = os.path.join(ROOT, "build", "uihelper")
@@ -39,14 +41,36 @@ def shot(win, path):
     subprocess.run(["screencapture", "-x", "-o", "-l", str(win["id"]), path], check=True)
 
 
-def read(win):
-    fd, path = tempfile.mkstemp(suffix=".png")
-    os.close(fd)
-    try:
+def read(win, crop=None):
+    """Text in the window, as boxes in fractions of the window. crop = (x, y, w, h), also fractions."""
+    # Tesseract runs on the CPU only: Apple's recogniser competes with the game for the GPU and Neural Engine.
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "s.png")
         shot(win, path)
-        return json.loads(helper("ocr", path))
-    finally:
-        os.unlink(path)
+        with open(path, "rb") as f:
+            W, H = struct.unpack(">II", f.read(24)[16:24])
+        ox = oy = 0
+        if crop:
+            ox, oy, cw, ch = (round(c * n) for c, n in zip(crop, (W, H, W, H)))
+            subprocess.run(["sips", "-c", str(ch), str(cw), "--cropOffset", str(oy), str(ox), path], capture_output=True, check=True)
+        tsv = subprocess.run(["tesseract", path, "-", "--psm", "11", "tsv"], capture_output=True, text=True, timeout=30,
+                             env={**os.environ, "OMP_THREAD_LIMIT": "1"}).stdout
+    words = []
+    for line in tsv.splitlines()[1:]:
+        c = line.split("\t")
+        if len(c) == 12 and float(c[10]) > 30 and c[11].strip():
+            words.append([int(c[6]) + ox, int(c[7]) + oy, int(c[8]), int(c[9]), c[11].strip()])
+    lines = []
+    for x, y, w, h, t in sorted(words):  # join neighbouring words into phrases
+        for l in lines:
+            if abs(y + h / 2 - l[1] - l[3] / 2) < 0.6 * max(h, l[3]) and -5 < x - l[0] - l[2] < 1.1 * max(h, l[3]):
+                top = min(y, l[1])
+                l[3] = max(y + h, l[1] + l[3]) - top
+                l[1], l[2], l[4] = top, x + w - l[0], l[4] + " " + t
+                break
+        else:
+            lines.append([x, y, w, h, t])
+    return [dict(text=t, x=x / W, y=y / H, w=w / W, h=h / H) for x, y, w, h, t in lines]
 
 
 def match(items, want):
@@ -81,7 +105,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--title", default="over the hill")
     p.add_argument("--timeout", type=float, default=10)
-    p.add_argument("cmd", choices=["windows", "text", "click", "wait", "key", "shot", "clickat"])
+    p.add_argument("cmd", choices=["windows", "text", "click", "wait", "key", "shot", "clickat", "drag", "scroll"])
     p.add_argument("args", nargs="*")
     o = p.parse_args()
     if o.cmd == "windows":
@@ -106,6 +130,14 @@ def main():
     elif o.cmd == "clickat":
         focus(win)
         helper("click", win["x"] + float(o.args[0]) * win["w"], win["y"] + float(o.args[1]) * win["h"])
+    elif o.cmd in ("drag", "scroll"):
+        focus(win)
+        mid = (win["x"] + win["w"] / 2, win["y"] + win["h"] / 2)
+        if o.cmd == "drag":
+            helper("drag", *mid, *o.args[:2])
+        else:
+            helper("move", *mid)
+            helper("scroll", o.args[0])
     elif o.cmd == "key":
         focus(win)
         helper("key", KEYS[o.args[0]], *(o.args[1:2] or [0.08]))
