@@ -1,0 +1,74 @@
+#!/bin/bash
+# OpenBottle: run Windows programs on macOS with Wine and DXMT.
+set -euo pipefail
+self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case $l in /*) self=$l;; *) self=$(dirname "$self")/$l;; esac; done
+root=$(cd "$(dirname "$self")/.." && pwd)
+runtime=${OPENBOTTLE_RUNTIME:-$root/runtime/wine-11.23-dxmt-0.81}
+home=${OPENBOTTLE_HOME:-$HOME/Library/Application Support/OpenBottle}
+steam_url=https://cdn.cloudflare.steamstatic.com/client/installer/SteamSetup.exe
+steam_dir='drive_c/Program Files (x86)/Steam'
+
+die() { echo "openbottle: $*" >&2; exit 1; }
+usage() { cat <<USAGE
+Usage: openbottle <command> [bottle] [args]
+
+  create <bottle>                 make a new bottle
+  list                            list bottles
+  run <bottle> <program> [args]   run a Windows program (Mac or C:\\ path)
+  install-steam <bottle>          install Windows Steam
+  steam <bottle> [args]           start Steam
+  play <bottle> <app-id>          start a Steam game
+  winecfg <bottle>                open Wine settings
+  path <bottle>                   print the bottle's folder
+  stop <bottle>                   stop everything in this bottle
+
+Settings: put KEY=value lines in <bottle>/openbottle.env (e.g. MTL_HUD_ENABLED=1)
+Set OPENBOTTLE_DEBUG to a WINEDEBUG value (e.g. err+all) to see Wine messages.
+USAGE
+}
+use() {
+  case ${1:-} in ''|.*|*/*) die "invalid bottle name '${1:-}'";; esac
+  [ -x "$runtime/bin/wine" ] || die "no runtime at $runtime (run scripts/assemble-runtime.sh)"
+  export WINEPREFIX="$home/bottles/$1"
+}
+need() { use "${1:-}"; [ -f "$WINEPREFIX/system.reg" ] || die "no bottle named '$1' (try: openbottle create $1)"; }
+wine() {
+  export WINEDEBUG=${OPENBOTTLE_DEBUG:--all}
+  export MVK_CONFIG_LOG_LEVEL=${MVK_CONFIG_LOG_LEVEL:-1} DXMT_LOG_LEVEL=${DXMT_LOG_LEVEL:-error}
+  # Keep Wine from adding Windows shortcuts and file associations to macOS.
+  export WINEDLLOVERRIDES="winemenubuilder.exe=d${WINEDLLOVERRIDES:+;$WINEDLLOVERRIDES}"
+  if [ -f "$WINEPREFIX/openbottle.env" ]; then
+    while IFS='=' read -r k val || [ -n "$k" ]; do
+      case $k in ''|\#*) continue;; *[!A-Za-z0-9_]*|[0-9]*) die "bad setting '$k' in openbottle.env";; esac
+      export "$k=$val"
+    done < "$WINEPREFIX/openbottle.env"
+  fi
+  "$runtime/bin/wine" "$@"
+}
+
+cmd=${1:-help}; [ $# -gt 0 ] && shift
+case $cmd in
+  create)
+    use "${1:-}"; [ -e "$WINEPREFIX" ] && die "'$1' already exists"
+    mkdir -p "$WINEPREFIX"; wine wineboot --init; "$runtime/bin/wineserver" -w
+    cp "$runtime/lib/wine/x86_64-windows/winemetal.dll" "$WINEPREFIX/drive_c/windows/system32/"
+    [ -d "$WINEPREFIX/drive_c/windows/syswow64" ] && cp "$runtime/lib/wine/i386-windows/winemetal.dll" "$WINEPREFIX/drive_c/windows/syswow64/"
+    echo "Created $WINEPREFIX";;
+  list) for b in "$home"/bottles/*/system.reg; do [ -f "$b" ] && basename "$(dirname "$b")"; done; true;;
+  run) need "${1:-}"; shift; [ $# -gt 0 ] || die "nothing to run"; wine "$@";;
+  install-steam)
+    need "${1:-}"; mkdir -p "$home/cache"
+    curl -fsSL --retry 3 -o "$home/cache/SteamSetup.exe" "$steam_url"
+    wine "$home/cache/SteamSetup.exe" /S; "$runtime/bin/wineserver" -w
+    [ -f "$WINEPREFIX/$steam_dir/steam.exe" ] || die "Steam did not install"
+    echo "Steam installed";;
+  steam) need "${1:-}"; shift; [ -f "$WINEPREFIX/$steam_dir/steam.exe" ] || die "Steam isn't installed in this bottle"
+    wine "$WINEPREFIX/$steam_dir/steam.exe" -cef-disable-gpu -cef-disable-sandbox "$@";;
+  play) need "${1:-}"; case ${2:-} in ''|*[!0-9]*) die "play needs a numeric Steam app id";; esac
+    wine "$WINEPREFIX/$steam_dir/steam.exe" -cef-disable-gpu -cef-disable-sandbox -applaunch "$2";;
+  winecfg) need "${1:-}"; wine winecfg;;
+  path) need "${1:-}"; echo "$WINEPREFIX";;
+  stop) need "${1:-}"; "$runtime/bin/wineserver" -k || true;;
+  help|-h|--help) usage;;
+  *) usage >&2; exit 2;;
+esac

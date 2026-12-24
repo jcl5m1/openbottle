@@ -1,0 +1,223 @@
+diff -ruN a/dlls/winemac.drv/Makefile.in b/dlls/winemac.drv/Makefile.in
+--- a/dlls/winemac.drv/Makefile.in	2026-12-24 23:39:11
++++ b/dlls/winemac.drv/Makefile.in	2026-12-24 23:39:11
+@@ -30,6 +30,7 @@
+ 	cocoa_window.m \
+ 	display.c \
+ 	dllmain.c \
++	dxmt.c \
+ 	event.c \
+ 	gdi.c \
+ 	image.c \
+diff -ruN a/dlls/winemac.drv/dxmt.c b/dlls/winemac.drv/dxmt.c
+--- a/dlls/winemac.drv/dxmt.c	1970-01-01 09:00:00
++++ b/dlls/winemac.drv/dxmt.c	2026-12-24 23:39:11
+@@ -0,0 +1,184 @@
++/*
++ * DXMT compatibility interface for the Mac driver
++ *
++ * DXMT looks up a "macdrv_functions" table and expects the window data layout
++ * used by older Wine versions. This adapts it to client surfaces.
++ *
++ * Copyright 2026 OpenBottle contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ */
++
++#if 0
++#pragma makedep unix
++#endif
++
++#include "config.h"
++
++#include <pthread.h>
++#include <stdlib.h>
++
++#include "macdrv.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(macdrv);
++
++/* Must match struct macdrv_win_data in DXMT's winemetal_unix.c. */
++struct dxmt_win_data
++{
++    HWND             hwnd;
++    WineWindow      *cocoa_window;
++    WineContentView *cocoa_view;
++    WineContentView *client_cocoa_view;
++};
++
++struct dxmt_surface
++{
++    struct dxmt_win_data   data;       /* must be first, handed out to DXMT */
++    struct list            entry;
++    struct client_surface *client;
++    WineMetalView         *metal_view;
++};
++
++static struct list dxmt_surfaces = LIST_INIT(dxmt_surfaces);
++static pthread_mutex_t dxmt_lock = PTHREAD_MUTEX_INITIALIZER;
++
++static struct dxmt_win_data *dxmt_get_win_data(HWND hwnd)
++{
++    struct dxmt_surface *surface;
++
++    /* DXMT dereferences the result unconditionally, so never return NULL. */
++    if (!(surface = calloc(1, sizeof(*surface)))) abort();
++    surface->data.hwnd = hwnd;
++    surface->client = macdrv_CreateClientSurface(hwnd, 0, FALSE);
++    surface->data.client_cocoa_view = impl_from_client_surface(surface->client)->cocoa_view;
++
++    pthread_mutex_lock(&dxmt_lock);
++    list_add_tail(&dxmt_surfaces, &surface->entry);
++    pthread_mutex_unlock(&dxmt_lock);
++
++    TRACE("hwnd %p surface %p view %p\n", hwnd, surface, surface->data.client_cocoa_view);
++    return &surface->data;
++}
++
++static void dxmt_release_win_data(struct dxmt_win_data *data)
++{
++    struct dxmt_surface *surface = CONTAINING_RECORD(data, struct dxmt_surface, data);
++    BOOL unused;
++
++    /* Once a Metal view exists the surface lives until that view is released. */
++    pthread_mutex_lock(&dxmt_lock);
++    if ((unused = !surface->metal_view)) list_remove(&surface->entry);
++    pthread_mutex_unlock(&dxmt_lock);
++
++    if (!unused) return;
++    client_surface_release(surface->client);
++    free(surface);
++}
++
++static WineMetalView *dxmt_create_metal_view(WineContentView *view, MTLDevice_id device)
++{
++    WineMetalView *metal_view = macdrv_view_create_metal_view(view, device);
++    struct dxmt_surface *surface;
++
++    pthread_mutex_lock(&dxmt_lock);
++    LIST_FOR_EACH_ENTRY(surface, &dxmt_surfaces, struct dxmt_surface, entry)
++    {
++        if (surface->data.client_cocoa_view != view) continue;
++        surface->metal_view = metal_view;
++        break;
++    }
++    pthread_mutex_unlock(&dxmt_lock);
++
++    TRACE("view %p device %p metal_view %p\n", view, device, metal_view);
++    return metal_view;
++}
++
++static void dxmt_release_metal_view(WineMetalView *metal_view)
++{
++    struct dxmt_surface *surface, *found = NULL;
++
++    TRACE("metal_view %p\n", metal_view);
++
++    pthread_mutex_lock(&dxmt_lock);
++    LIST_FOR_EACH_ENTRY(surface, &dxmt_surfaces, struct dxmt_surface, entry)
++    {
++        if (surface->metal_view != metal_view) continue;
++        list_remove(&surface->entry);
++        found = surface;
++        break;
++    }
++    pthread_mutex_unlock(&dxmt_lock);
++
++    macdrv_view_release_metal_view(metal_view);
++    if (!found) return;
++    client_surface_release(found->client);
++    free(found);
++}
++
++/* win32u only updates surfaces it created itself, so follow window changes here. */
++void macdrv_dxmt_WindowPosChanged(HWND hwnd, HWND insert_after, HWND owner_hint, UINT swp_flags,
++                                  const struct window_rects *new_rects, struct window_surface *window_surface)
++{
++    struct client_surface *clients[16];
++    struct dxmt_surface *surface;
++    unsigned int i, count = 0;
++    HWND root;
++
++    macdrv_WindowPosChanged(hwnd, insert_after, owner_hint, swp_flags, new_rects, window_surface);
++
++    pthread_mutex_lock(&dxmt_lock);
++    if (!list_empty(&dxmt_surfaces))
++    {
++        root = NtUserGetAncestor(hwnd, GA_ROOT);
++        LIST_FOR_EACH_ENTRY(surface, &dxmt_surfaces, struct dxmt_surface, entry)
++        {
++            if (count == ARRAY_SIZE(clients)) break;
++            if (NtUserGetAncestor(surface->data.hwnd, GA_ROOT) != root) continue;
++            client_surface_add_ref(surface->client);
++            clients[count++] = surface->client;
++        }
++    }
++    pthread_mutex_unlock(&dxmt_lock);
++
++    /* Oldest first, so that the newest surface of a window ends up visible. */
++    for (i = 0; i < count; i++)
++    {
++        client_surface_present(clients[i]);
++        client_surface_release(clients[i]);
++    }
++}
++
++/* Must match struct macdrv_functions_t in DXMT. It does not call the NULL entries. */
++__attribute__((visibility("default"))) const struct
++{
++    void (*init_display_devices)(BOOL);
++    struct dxmt_win_data *(*get_win_data)(HWND);
++    void (*release_win_data)(struct dxmt_win_data *);
++    WineWindow *(*get_cocoa_window)(HWND, BOOL);
++    MTLDevice_id (*create_metal_device)(void);
++    void (*release_metal_device)(MTLDevice_id);
++    WineMetalView *(*view_create_metal_view)(WineContentView *, MTLDevice_id);
++    CAMetalLayer *(*view_get_metal_layer)(WineMetalView *);
++    void (*view_release_metal_view)(WineMetalView *);
++    void (*on_main_thread)(void *);
++} macdrv_functions =
++{
++    NULL,
++    dxmt_get_win_data,
++    dxmt_release_win_data,
++    NULL,
++    macdrv_create_metal_device,
++    macdrv_release_metal_device,
++    dxmt_create_metal_view,
++    macdrv_view_get_metal_layer,
++    dxmt_release_metal_view,
++    NULL,
++};
+diff -ruN a/dlls/winemac.drv/gdi.c b/dlls/winemac.drv/gdi.c
+--- a/dlls/winemac.drv/gdi.c	2026-12-24 23:39:11
++++ b/dlls/winemac.drv/gdi.c	2026-12-24 23:39:11
+@@ -268,7 +268,7 @@
+     .pNotifyIMEStatus = macdrv_NotifyIMEStatus,
+     .pSetIMECompositionRect = macdrv_SetIMECompositionRect,
+     .pWindowMessage = macdrv_WindowMessage,
+-    .pWindowPosChanged = macdrv_WindowPosChanged,
++    .pWindowPosChanged = macdrv_dxmt_WindowPosChanged,
+     .pWindowPosChanging = macdrv_WindowPosChanging,
+     .pGetWindowStyleMasks = macdrv_GetWindowStyleMasks,
+     .pCreateClientSurface = macdrv_CreateClientSurface,
+diff -ruN a/dlls/winemac.drv/macdrv.h b/dlls/winemac.drv/macdrv.h
+--- a/dlls/winemac.drv/macdrv.h	2026-12-24 23:39:11
++++ b/dlls/winemac.drv/macdrv.h	2026-12-24 23:39:11
+@@ -253,6 +253,8 @@
+ };
+ 
+ extern struct macdrv_client_surface *impl_from_client_surface(struct client_surface *client);
++extern void macdrv_dxmt_WindowPosChanged(HWND hwnd, HWND insert_after, HWND owner_hint, UINT swp_flags,
++                                         const struct window_rects *new_rects, struct window_surface *surface);
+ extern bool macdrv_client_surface_acquire_metal_swapchain(struct macdrv_client_surface *surface);
+ 
+ extern struct macdrv_win_data *get_win_data(HWND hwnd);
