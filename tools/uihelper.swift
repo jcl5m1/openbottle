@@ -47,7 +47,9 @@ case "key":  // key code, seconds held
     CGEvent(keyboardEventSource: src, virtualKey: k, keyDown: false)!.post(tap: .cghidEventTap)
 case "front":
     guard a.count > 2, let pid = Int32(a[2]) else { fail("need pid") }
-    print(NSRunningApplication(processIdentifier: pid)?.activate(options: [.activateAllWindows]) ?? false)
+    let r = AXUIElementSetAttributeValue(AXUIElementCreateApplication(pid), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+    if r != .success { _ = NSRunningApplication(processIdentifier: pid)?.activate(options: [.activateAllWindows]) }
+    print(r == .success)
 case "active": print(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0)
 default: fail("unknown command")
 }
