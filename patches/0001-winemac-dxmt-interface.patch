@@ -1,6 +1,6 @@
 diff -ruN a/dlls/winemac.drv/Makefile.in b/dlls/winemac.drv/Makefile.in
---- a/dlls/winemac.drv/Makefile.in	2026-12-24 23:39:11
-+++ b/dlls/winemac.drv/Makefile.in	2026-12-24 23:39:11
+--- a/dlls/winemac.drv/Makefile.in	2026-12-25 00:19:43
++++ b/dlls/winemac.drv/Makefile.in	2026-12-25 00:19:43
 @@ -30,6 +30,7 @@
  	cocoa_window.m \
  	display.c \
@@ -11,8 +11,8 @@ diff -ruN a/dlls/winemac.drv/Makefile.in b/dlls/winemac.drv/Makefile.in
  	image.c \
 diff -ruN a/dlls/winemac.drv/dxmt.c b/dlls/winemac.drv/dxmt.c
 --- a/dlls/winemac.drv/dxmt.c	1970-01-01 09:00:00
-+++ b/dlls/winemac.drv/dxmt.c	2026-12-24 23:39:11
-@@ -0,0 +1,184 @@
++++ b/dlls/winemac.drv/dxmt.c	2026-12-25 00:19:43
+@@ -0,0 +1,196 @@
 +/*
 + * DXMT compatibility interface for the Mac driver
 + *
@@ -138,36 +138,48 @@ diff -ruN a/dlls/winemac.drv/dxmt.c b/dlls/winemac.drv/dxmt.c
 +    free(found);
 +}
 +
++/* DXMT presents straight to its layer, so nothing would show the view again if GDI painting hid it. */
++bool macdrv_dxmt_owns_view(WineContentView *view)
++{
++    struct dxmt_surface *surface;
++    bool found = false;
++
++    pthread_mutex_lock(&dxmt_lock);
++    LIST_FOR_EACH_ENTRY(surface, &dxmt_surfaces, struct dxmt_surface, entry)
++        if ((found = (surface->data.client_cocoa_view == view))) break;
++    pthread_mutex_unlock(&dxmt_lock);
++    return found;
++}
++
 +/* win32u only updates surfaces it created itself, so follow window changes here. */
 +void macdrv_dxmt_WindowPosChanged(HWND hwnd, HWND insert_after, HWND owner_hint, UINT swp_flags,
 +                                  const struct window_rects *new_rects, struct window_surface *window_surface)
 +{
-+    struct client_surface *clients[16];
++    struct { struct client_surface *client; HWND hwnd; } items[16];
 +    struct dxmt_surface *surface;
 +    unsigned int i, count = 0;
 +    HWND root;
 +
 +    macdrv_WindowPosChanged(hwnd, insert_after, owner_hint, swp_flags, new_rects, window_surface);
 +
++    /* Don't call into win32u with the lock held, painting takes it too. */
 +    pthread_mutex_lock(&dxmt_lock);
-+    if (!list_empty(&dxmt_surfaces))
++    LIST_FOR_EACH_ENTRY(surface, &dxmt_surfaces, struct dxmt_surface, entry)
 +    {
-+        root = NtUserGetAncestor(hwnd, GA_ROOT);
-+        LIST_FOR_EACH_ENTRY(surface, &dxmt_surfaces, struct dxmt_surface, entry)
-+        {
-+            if (count == ARRAY_SIZE(clients)) break;
-+            if (NtUserGetAncestor(surface->data.hwnd, GA_ROOT) != root) continue;
-+            client_surface_add_ref(surface->client);
-+            clients[count++] = surface->client;
-+        }
++        if (count == ARRAY_SIZE(items)) break;
++        client_surface_add_ref(surface->client);
++        items[count].client = surface->client;
++        items[count++].hwnd = surface->data.hwnd;
 +    }
 +    pthread_mutex_unlock(&dxmt_lock);
++    if (!count) return;
 +
 +    /* Oldest first, so that the newest surface of a window ends up visible. */
++    root = NtUserGetAncestor(hwnd, GA_ROOT);
 +    for (i = 0; i < count; i++)
 +    {
-+        client_surface_present(clients[i]);
-+        client_surface_release(clients[i]);
++        if (NtUserGetAncestor(items[i].hwnd, GA_ROOT) == root) client_surface_present(items[i].client);
++        client_surface_release(items[i].client);
 +    }
 +}
 +
@@ -198,8 +210,8 @@ diff -ruN a/dlls/winemac.drv/dxmt.c b/dlls/winemac.drv/dxmt.c
 +    NULL,
 +};
 diff -ruN a/dlls/winemac.drv/gdi.c b/dlls/winemac.drv/gdi.c
---- a/dlls/winemac.drv/gdi.c	2026-12-24 23:39:11
-+++ b/dlls/winemac.drv/gdi.c	2026-12-24 23:39:11
+--- a/dlls/winemac.drv/gdi.c	2026-12-25 00:19:43
++++ b/dlls/winemac.drv/gdi.c	2026-12-25 00:19:43
 @@ -268,7 +268,7 @@
      .pNotifyIMEStatus = macdrv_NotifyIMEStatus,
      .pSetIMECompositionRect = macdrv_SetIMECompositionRect,
@@ -210,14 +222,27 @@ diff -ruN a/dlls/winemac.drv/gdi.c b/dlls/winemac.drv/gdi.c
      .pGetWindowStyleMasks = macdrv_GetWindowStyleMasks,
      .pCreateClientSurface = macdrv_CreateClientSurface,
 diff -ruN a/dlls/winemac.drv/macdrv.h b/dlls/winemac.drv/macdrv.h
---- a/dlls/winemac.drv/macdrv.h	2026-12-24 23:39:11
-+++ b/dlls/winemac.drv/macdrv.h	2026-12-24 23:39:11
-@@ -253,6 +253,8 @@
+--- a/dlls/winemac.drv/macdrv.h	2026-12-25 00:19:43
++++ b/dlls/winemac.drv/macdrv.h	2026-12-25 00:19:43
+@@ -253,6 +253,9 @@
  };
  
  extern struct macdrv_client_surface *impl_from_client_surface(struct client_surface *client);
++extern bool macdrv_dxmt_owns_view(WineContentView *view);
 +extern void macdrv_dxmt_WindowPosChanged(HWND hwnd, HWND insert_after, HWND owner_hint, UINT swp_flags,
 +                                         const struct window_rects *new_rects, struct window_surface *surface);
  extern bool macdrv_client_surface_acquire_metal_swapchain(struct macdrv_client_surface *surface);
  
  extern struct macdrv_win_data *get_win_data(HWND hwnd);
+diff -ruN a/dlls/winemac.drv/surface.c b/dlls/winemac.drv/surface.c
+--- a/dlls/winemac.drv/surface.c	2026-12-25 00:19:43
++++ b/dlls/winemac.drv/surface.c	2026-12-25 00:19:43
+@@ -178,7 +178,7 @@
+      * content in the window_surface */
+     if ((data = get_win_data(window_surface->hwnd)))
+     {
+-        if (data->client_view)
++        if (data->client_view && !macdrv_dxmt_owns_view(data->client_view))
+         {
+             macdrv_set_view_hidden(data->client_view, TRUE);
+             data->client_view = NULL;

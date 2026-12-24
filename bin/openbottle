@@ -19,7 +19,7 @@ Usage: openbottle <command> [bottle] [args]
   run <bottle> <program> [args]   run a Windows program (Mac or C:\\ path)
   install-steam <bottle>          install Windows Steam
   steam <bottle> [args]           start Steam
-  play <bottle> <app-id>          start a Steam game
+  play <bottle> <app-id> [args]   start a Steam game
   winecfg <bottle>                open Wine settings
   path <bottle>                   print the bottle's folder
   stop <bottle>                   stop everything in this bottle
@@ -74,7 +74,7 @@ case $cmd in
   steam) need "${1:-}"; shift; export OPENBOTTLE_APPEND_ARGS=${OPENBOTTLE_APPEND_ARGS:-$steam_args}; [ -f "$WINEPREFIX/$steam_dir/steam.exe" ] || die "Steam isn't installed in this bottle"
     wine "$WINEPREFIX/$steam_dir/steam.exe" -cef-disable-gpu -cef-disable-sandbox "$@";;
   play) need "${1:-}"; export OPENBOTTLE_APPEND_ARGS=${OPENBOTTLE_APPEND_ARGS:-$steam_args}; case ${2:-} in ''|*[!0-9]*) die "play needs a numeric Steam app id";; esac
-    wine "$WINEPREFIX/$steam_dir/steam.exe" -cef-disable-gpu -cef-disable-sandbox -applaunch "$2";;
+    wine "$WINEPREFIX/$steam_dir/steam.exe" -cef-disable-gpu -cef-disable-sandbox -applaunch "${@:2}";;
   winecfg) need "${1:-}"; wine winecfg;;
   path) need "${1:-}"; echo "$WINEPREFIX";;
   stop) need "${1:-}"; "$runtime/bin/wineserver" -k || true;;

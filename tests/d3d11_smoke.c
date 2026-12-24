@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <d3d11.h>
 #include <stdio.h>
+#include <stdlib.h>
 #define CHECK(x) do { HRESULT h = (x); if (FAILED(h)) { printf("FAIL %s 0x%08lx\n", #x, h); return 1; } } while (0)
 static IDXGISwapChain *sc; static ID3D11Device *dev; static ID3D11DeviceContext *ctx;
 static void pump(void) { MSG m; while (PeekMessageA(&m, 0, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageA(&m); } }
@@ -31,6 +32,7 @@ static int frames(int n, UINT w, UINT h)
 }
 int main(void)
 {
+    setvbuf(stdout, NULL, _IONBF, 0);
     WNDCLASSA wc = {0}; wc.lpfnWndProc = DefWindowProcA; wc.lpszClassName = "ob"; wc.hInstance = GetModuleHandleA(0); RegisterClassA(&wc);
     RECT r = {0, 0, 640, 400}; AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
     HWND w = CreateWindowA("ob", "OpenBottle test", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 100, 100, r.right - r.left, r.bottom - r.top, 0, 0, wc.hInstance, 0);
@@ -50,7 +52,7 @@ int main(void)
     GetClientRect(w, &r); CHECK(IDXGISwapChain_ResizeBuffers(sc, 0, r.right, r.bottom, DXGI_FORMAT_UNKNOWN, 0));
     if (frames(60, r.right, r.bottom)) return 1;
     printf("resize ok %ldx%ld\n", r.right, r.bottom);
-    if (getenv("OB_HOLD")) for (int i = 0; i < 400; i++) if (frames(1, r.right, r.bottom)) return 1;
+    if (getenv("OB_HOLD")) for (int i = 0, n = atoi(getenv("OB_HOLD")); i < n; i++) if (frames(1, r.right, r.bottom)) return 1;
     IDXGISwapChain_Release(sc); ID3D11DeviceContext_ClearState(ctx); ID3D11DeviceContext_Flush(ctx); DestroyWindow(w); pump();
     printf("PASS\n"); return 0;
 }
