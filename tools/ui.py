@@ -59,11 +59,12 @@ def match(items, want):
 
 
 def focus(win):
-    if helper("active") != str(win["pid"]):
+    for _ in range(8):
+        if helper("active") == str(win["pid"]):
+            return
         helper("front", win["pid"])
-        time.sleep(0.6)
-    if helper("active") != str(win["pid"]):
-        sys.exit("window is not in front, so no input was sent")
+        time.sleep(0.4)
+    sys.exit("window is not in front, so no input was sent")
 
 
 def wait(title, want, timeout):
