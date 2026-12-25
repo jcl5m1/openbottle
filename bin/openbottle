@@ -61,6 +61,20 @@ wine() {
   /usr/bin/env -i "${pass[@]}" "$runtime/bin/wine" "$@"
 }
 
+mount_disk() { # the bottles and Wine may live in a disk image on another drive; <home>/disk holds its path
+  local image; [ -f "$home/disk" ] || return 0
+  if [ -d "$home/bottles/" ] && [ -d "$root/runtime/" ]; then return 0; fi
+  image=$(cat "$home/disk")
+  if [ ! -e "$image" ]; then note "Plug in the drive that holds $(basename "$image"), then try again."; exit 1; fi
+  if ! /usr/bin/hdiutil attach -nobrowse -quiet "$image" || [ ! -d "$home/bottles/" ]; then note "Could not open $image"; exit 1; fi
+}
+backup_saves() { # with the bottles on a removable drive, keep the last 10 copies of the saves on this Mac
+  local src="$WINEPREFIX/drive_c/users/$USER/AppData/LocalLow" dst="$home/backups/saves" old
+  [ -f "$home/disk" ] && [ -d "$src" ] || return 0
+  mkdir -p "$dst"; /usr/bin/tar -czf "$dst/.new" -C "$src" . 2>/dev/null || { rm -f "$dst/.new"; return 0; }
+  mv "$dst/.new" "$dst/$(basename "$WINEPREFIX")-$(date +%Y%m%d-%H%M%S).tgz"
+  ls -1t "$dst/$(basename "$WINEPREFIX")"-*.tgz | tail -n +11 | while IFS= read -r old; do rm -f "$old"; done
+}
 note() { echo "$1"; /usr/bin/osascript -e 'on run a' -e 'display notification (item 1 of a) with title "OpenBottle"' -e 'end run' "$1" >/dev/null 2>&1 || true; }
 screens() { /usr/bin/osascript -l JavaScript -e 'ObjC.import("AppKit"); var s=$.NSScreen.screens,o=[]; for(var i=0;i<s.count;i++){var f=s.objectAtIndex(i).frame; o.push([f.origin.x,f.origin.y,f.size.width,f.size.height].join(","))} o.join(" ")'; }
 fresh_screens() { # Wine remembers the screens from when its server started, so restart it if they have changed
@@ -80,16 +94,20 @@ local all; all=$(ps -axo command= | grep -v '^/bin/bash')   # read it all first:
   grep -qF -e "$WINEPREFIX/$steam_dir/$1" -e "C:\\Program Files (x86)\\Steam\\${1//\//\\}" <<<"$all"
 }
 launch() { # app-id exe [args]
-  local id=$1 exe=$2 log="$WINEPREFIX/$steam_dir/logs/connection_log.txt" before now i; shift 2
+  local id=$1 exe=$2 log="$WINEPREFIX/$steam_dir/logs/connection_log.txt" before now i wait_max; shift 2
   case $id in ''|*[!0-9]*) die "launch needs a numeric Steam app id";; esac
   [ -f "$WINEPREFIX/$steam_dir/steamapps/common/$exe" ] || die "game not found: $exe"
   if running "steamapps/common/$exe"; then note "The game is already running."; return; fi
+  backup_saves
   fresh_screens
   if ! running steam.exe; then
     note "Starting Steam, then the game. This takes about a minute."
     before=$(grep -c 'processing complete' "$log" 2>/dev/null || true)
     (export OPENBOTTLE_APPEND_ARGS=$steam_args; wine "$WINEPREFIX/$steam_dir/steam.exe" -cef-disable-gpu -cef-disable-sandbox -silent >/dev/null 2>&1 &)
-    for i in $(seq 1 45); do  # until Steam has signed in; offline, carry on after the wait
+    # Until Steam has signed in: a game started too early runs without Steam and may not find its saves.
+    # From a USB drive that can take over a minute. With no network, don't wait as long.
+    /sbin/route -n get default >/dev/null 2>&1 && wait_max=180 || wait_max=90
+    for i in $(seq 1 $wait_max); do
       sleep 1; now=$(grep -c 'processing complete' "$log" 2>/dev/null || true)
       [ "${now:-0}" != "${before:-0}" ] && break
     done
@@ -131,6 +149,7 @@ PLIST
 }
 
 cmd=${1:-help}; [ $# -gt 0 ] && shift
+case $cmd in help|-h|--help) ;; *) mount_disk;; esac
 case $cmd in
   create)
     use "${1:-}"; [ -e "$WINEPREFIX" ] && die "'$1' already exists"

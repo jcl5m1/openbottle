@@ -1,5 +1,5 @@
-vendor/
-runtime/
+vendor
+runtime
 build/
 .DS_Store
 __pycache__/

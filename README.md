@@ -54,3 +54,11 @@ The app calls this checkout of OpenBottle, so make it again if you move the fold
 Put `MTL_HUD_ENABLED=1` in the bottle's `openbottle.env` to show Apple's Metal
 overlay. Hide or show it while playing with Shift+F9 (add fn on a MacBook), or
 by holding both stick clicks (L3 + R3) on a controller for half a second.
+
+## Keeping bottles on another drive
+
+Wine needs links and ownership that ExFAT lacks, so use an APFS disk image on
+the drive. Move `bottles` (from `~/Library/Application Support/OpenBottle`),
+`runtime` and `vendor` into it, leave symlinks behind, and put the image's path
+in `~/Library/Application Support/OpenBottle/disk`. The image is then opened
+when needed, and `launch` keeps the last 10 save backups on the Mac.
