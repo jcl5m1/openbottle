@@ -1,7 +1,14 @@
-diff -ruN a/dlls/winemac.drv/Makefile.in b/dlls/winemac.drv/Makefile.in
---- a/dlls/winemac.drv/Makefile.in	2026-12-25 00:19:43
-+++ b/dlls/winemac.drv/Makefile.in	2026-12-25 00:19:43
-@@ -30,6 +30,7 @@
+diff -ruN -x *.orig -x *.rej a/dlls/winemac.drv/Makefile.in b/dlls/winemac.drv/Makefile.in
+--- a/dlls/winemac.drv/Makefile.in	2026-12-25 19:51:07
++++ b/dlls/winemac.drv/Makefile.in	2026-12-25 19:51:07
+@@ -24,12 +24,14 @@
+ 	cocoa_cursorclipping.m \
+ 	cocoa_display.m \
+ 	cocoa_event.m \
++	cocoa_hud.m \
+ 	cocoa_main.m \
+ 	cocoa_opengl.m \
+ 	cocoa_status_item.m \
  	cocoa_window.m \
  	display.c \
  	dllmain.c \
@@ -9,10 +16,87 @@ diff -ruN a/dlls/winemac.drv/Makefile.in b/dlls/winemac.drv/Makefile.in
  	event.c \
  	gdi.c \
  	image.c \
-diff -ruN a/dlls/winemac.drv/dxmt.c b/dlls/winemac.drv/dxmt.c
+diff -ruN -x *.orig -x *.rej a/dlls/winemac.drv/cocoa_hud.m b/dlls/winemac.drv/cocoa_hud.m
+--- a/dlls/winemac.drv/cocoa_hud.m	1970-01-01 09:00:00
++++ b/dlls/winemac.drv/cocoa_hud.m	2026-12-25 19:51:07
+@@ -0,0 +1,73 @@
++/*
++ * Show or hide the Metal performance overlay from a game controller
++ *
++ * Copyright 2026 OpenBottle contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ */
++
++#if 0
++#pragma makedep unix
++#endif
++
++#include "config.h"
++
++#import <AppKit/AppKit.h>
++#import <GameController/GameController.h>
++#include <dlfcn.h>
++#include <stdlib.h>
++
++#include "macdrv_cocoa.h"
++
++/* With MTL_HUD_ENABLED set, Metal adds its own overlay menu to the app. Its
++ * first command is the switch that Shift-F9 uses. */
++static BOOL toggle_hud(NSMenu *menu)
++{
++    for (NSMenuItem *item in [menu itemArray])
++    {
++        if ([item action] == NSSelectorFromString(@"toggleEnabled:"))
++            return [NSApp sendAction:[item action] to:[item target] from:item];
++        if ([item hasSubmenu] && toggle_hud([item submenu])) return YES;
++    }
++    return NO;
++}
++
++/* Both sticks clicked in on the same controller. */
++static BOOL combo_held(void)
++{
++    for (GCController *controller in [NSClassFromString(@"GCController") controllers])
++    {
++        GCExtendedGamepad *pad = [controller extendedGamepad];
++        if ([[pad leftThumbstickButton] isPressed] && [[pad rightThumbstickButton] isPressed]) return YES;
++    }
++    return NO;
++}
++
++void macdrv_watch_hud_combo(void)
++{
++    static dispatch_once_t once;
++    const char *hud = getenv("MTL_HUD_ENABLED");
++
++    if (!hud || atoi(hud) != 1) return;
++    dispatch_once(&once, ^{
++        /* Loaded on demand, so other programs don't pay for it. */
++        if (!dlopen("/System/Library/Frameworks/GameController.framework/GameController", RTLD_LAZY)) return;
++        dispatch_async(dispatch_get_main_queue(), ^{
++            __block int held = 0;
++            NSTimer *timer = [NSTimer timerWithTimeInterval:0.1 repeats:YES block:^(NSTimer *t) {
++                /* Act once per press, after half a second. */
++                held = [NSApp isActive] && combo_held() ? held + 1 : 0;
++                if (held == 5 && !toggle_hud([NSApp mainMenu])) NSLog(@"OpenBottle: no overlay switch found");
++            }];
++            [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
++        });
++    });
++}
+diff -ruN -x *.orig -x *.rej a/dlls/winemac.drv/dxmt.c b/dlls/winemac.drv/dxmt.c
 --- a/dlls/winemac.drv/dxmt.c	1970-01-01 09:00:00
-+++ b/dlls/winemac.drv/dxmt.c	2026-12-25 00:19:43
-@@ -0,0 +1,196 @@
++++ b/dlls/winemac.drv/dxmt.c	2026-12-25 19:51:07
+@@ -0,0 +1,197 @@
 +/*
 + * DXMT compatibility interface for the Mac driver
 + *
@@ -111,6 +195,7 @@ diff -ruN a/dlls/winemac.drv/dxmt.c b/dlls/winemac.drv/dxmt.c
 +        break;
 +    }
 +    pthread_mutex_unlock(&dxmt_lock);
++    macdrv_watch_hud_combo();
 +
 +    TRACE("view %p device %p metal_view %p\n", view, device, metal_view);
 +    return metal_view;
@@ -209,9 +294,9 @@ diff -ruN a/dlls/winemac.drv/dxmt.c b/dlls/winemac.drv/dxmt.c
 +    dxmt_release_metal_view,
 +    NULL,
 +};
-diff -ruN a/dlls/winemac.drv/gdi.c b/dlls/winemac.drv/gdi.c
---- a/dlls/winemac.drv/gdi.c	2026-12-25 00:19:43
-+++ b/dlls/winemac.drv/gdi.c	2026-12-25 00:19:43
+diff -ruN -x *.orig -x *.rej a/dlls/winemac.drv/gdi.c b/dlls/winemac.drv/gdi.c
+--- a/dlls/winemac.drv/gdi.c	2026-12-25 19:51:07
++++ b/dlls/winemac.drv/gdi.c	2026-12-25 19:51:07
 @@ -268,7 +268,7 @@
      .pNotifyIMEStatus = macdrv_NotifyIMEStatus,
      .pSetIMECompositionRect = macdrv_SetIMECompositionRect,
@@ -221,22 +306,23 @@ diff -ruN a/dlls/winemac.drv/gdi.c b/dlls/winemac.drv/gdi.c
      .pWindowPosChanging = macdrv_WindowPosChanging,
      .pGetWindowStyleMasks = macdrv_GetWindowStyleMasks,
      .pCreateClientSurface = macdrv_CreateClientSurface,
-diff -ruN a/dlls/winemac.drv/macdrv.h b/dlls/winemac.drv/macdrv.h
---- a/dlls/winemac.drv/macdrv.h	2026-12-25 00:19:43
-+++ b/dlls/winemac.drv/macdrv.h	2026-12-25 00:19:43
-@@ -253,6 +253,9 @@
+diff -ruN -x *.orig -x *.rej a/dlls/winemac.drv/macdrv.h b/dlls/winemac.drv/macdrv.h
+--- a/dlls/winemac.drv/macdrv.h	2026-12-25 19:51:07
++++ b/dlls/winemac.drv/macdrv.h	2026-12-25 19:51:07
+@@ -253,6 +253,10 @@
  };
  
  extern struct macdrv_client_surface *impl_from_client_surface(struct client_surface *client);
++extern void macdrv_watch_hud_combo(void);
 +extern bool macdrv_dxmt_owns_view(WineContentView *view);
 +extern void macdrv_dxmt_WindowPosChanged(HWND hwnd, HWND insert_after, HWND owner_hint, UINT swp_flags,
 +                                         const struct window_rects *new_rects, struct window_surface *surface);
  extern bool macdrv_client_surface_acquire_metal_swapchain(struct macdrv_client_surface *surface);
  
  extern struct macdrv_win_data *get_win_data(HWND hwnd);
-diff -ruN a/dlls/winemac.drv/surface.c b/dlls/winemac.drv/surface.c
---- a/dlls/winemac.drv/surface.c	2026-12-25 00:19:43
-+++ b/dlls/winemac.drv/surface.c	2026-12-25 00:19:43
+diff -ruN -x *.orig -x *.rej a/dlls/winemac.drv/surface.c b/dlls/winemac.drv/surface.c
+--- a/dlls/winemac.drv/surface.c	2026-12-25 19:51:07
++++ b/dlls/winemac.drv/surface.c	2026-12-25 19:51:07
 @@ -178,7 +178,7 @@
       * content in the window_surface */
      if ((data = get_win_data(window_surface->hwnd)))

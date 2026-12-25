@@ -48,3 +48,9 @@ sign-in window black. The second patch adds `OPENBOTTLE_APPEND_ARGS`, for exampl
 `openbottle make-app <bottle> <app-id> <exe> <name> <icon.ico> [args]` makes an app in `~/Applications`.
 Opening it starts Steam in the background if needed, waits for sign-in, then starts the game.
 The app calls this checkout of OpenBottle, so make it again if you move the folder.
+
+## Performance overlay
+
+Put `MTL_HUD_ENABLED=1` in the bottle's `openbottle.env` to show Apple's Metal
+overlay. Hide or show it while playing with Shift+F9 (add fn on a MacBook), or
+by holding both stick clicks (L3 + R3) on a controller for half a second.
