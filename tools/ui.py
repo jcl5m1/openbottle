@@ -51,10 +51,29 @@ def read(win, crop=None):
             W, H = struct.unpack(">II", f.read(24)[16:24])
         ox = oy = 0
         if crop:
-            ox, oy, cw, ch = (round(c * n) for c, n in zip(crop, (W, H, W, H)))
-            subprocess.run(["sips", "-c", str(ch), str(cw), "--cropOffset", str(oy), str(ox), path], capture_output=True, check=True)
-        tsv = subprocess.run(["tesseract", path, "-", "--psm", "11", "tsv"], capture_output=True, text=True, timeout=30,
-                             env={**os.environ, "OMP_THREAD_LIMIT": "1"}).stdout
+            ox, oy = round(crop[0] * W), round(crop[1] * H)
+            helper("crop", path, path, *crop, 1)
+        paths = [path]
+        if not crop:  # a second reading that keeps only near-white text
+            paths.append(os.path.join(d, "mask.png"))
+            helper("mask", path, paths[1])
+        jobs = [subprocess.Popen(["tesseract", p, "-", "--psm", "11", "tsv"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                                 env={**os.environ, "OMP_THREAD_LIMIT": "1"}) for p in paths]
+        tables = [j.communicate(timeout=30)[0] for j in jobs]
+    return merge([phrases(t, ox, oy, W, H) for t in reversed(tables)])
+
+
+def merge(readings):
+    """All of the first reading, plus phrases from the second where the first saw nothing."""
+    out = list(readings[0])
+    for r in readings[1:]:
+        for i in r:
+            if not any(i["x"] < o["x"] + o["w"] and o["x"] < i["x"] + i["w"] and abs(i["y"] + i["h"] / 2 - o["y"] - o["h"] / 2) < 0.01 for o in readings[0]):
+                out.append(i)
+    return out
+
+
+def phrases(tsv, ox, oy, W, H):
     words = []
     for line in tsv.splitlines()[1:]:
         c = line.split("\t")
@@ -105,7 +124,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--title", default="over the hill")
     p.add_argument("--timeout", type=float, default=10)
-    p.add_argument("cmd", choices=["windows", "text", "click", "wait", "key", "shot", "clickat", "drag", "scroll"])
+    p.add_argument("cmd", choices=["windows", "text", "click", "wait", "key", "shot", "clickat", "moveto", "drag", "scroll"])
     p.add_argument("args", nargs="*")
     o = p.parse_args()
     if o.cmd == "windows":
@@ -127,9 +146,9 @@ def main():
             print(f'{i["x"] + i["w"] / 2:.3f} {i["y"] + i["h"] / 2:.3f}  {i["text"]}')
     elif o.cmd == "shot":
         shot(win, o.args[0])
-    elif o.cmd == "clickat":
+    elif o.cmd in ("clickat", "moveto"):
         focus(win)
-        helper("click", win["x"] + float(o.args[0]) * win["w"], win["y"] + float(o.args[1]) * win["h"])
+        helper("click" if o.cmd == "clickat" else "move", win["x"] + float(o.args[0]) * win["w"], win["y"] + float(o.args[1]) * win["h"])
     elif o.cmd in ("drag", "scroll"):
         focus(win)
         mid = (win["x"] + win["w"] / 2, win["y"] + win["h"] / 2)

@@ -35,6 +35,29 @@ case "ocr":  // image path -> text with boxes as fractions of the image, origin 
         let b = o.boundingBox
         return ["text": t.string, "conf": t.confidence, "x": b.minX, "y": 1 - b.maxY, "w": b.width, "h": b.height]
     })
+case "crop":  // image path, output path, x y w h as fractions, scale
+    guard a.count > 8, let img = NSImage(contentsOfFile: a[2])?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { fail("cannot read image") }
+    let f = a[4...8].map { Double($0)! }, W = Double(img.width), H = Double(img.height)
+    let part = img.cropping(to: CGRect(x: (f[0] * W).rounded(), y: (f[1] * H).rounded(), width: (f[2] * W).rounded(), height: (f[3] * H).rounded()))!
+    let cw = Int(Double(part.width) * f[4]), ch = Int(Double(part.height) * f[4])
+    let cc = CGContext(data: nil, width: cw, height: ch, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                       bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+    cc.interpolationQuality = .high
+    cc.draw(part, in: CGRect(x: 0, y: 0, width: cw, height: ch))
+    try! NSBitmapImageRep(cgImage: cc.makeImage()!).representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: a[3]))
+case "mask":  // image path, output path: near-white text becomes black on white, for reading menus over scenery
+    guard a.count > 3, let img = NSImage(contentsOfFile: a[2])?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { fail("cannot read image") }
+    let w = img.width, h = img.height
+    var px = [UInt8](repeating: 0, count: w * h * 4)
+    let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                        bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+    ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+    for i in stride(from: 0, to: px.count, by: 4) {
+        let v: UInt8 = 255 - UInt8(max(0, min(255, (Int(min(px[i], px[i + 1], px[i + 2])) - 170) * 4)))
+        px[i] = v; px[i + 1] = v; px[i + 2] = v
+    }
+    let rep = NSBitmapImageRep(cgImage: ctx.makeImage()!)
+    try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: a[3]))
 case "pixel":  // image path, x and y as fractions -> r g b (0-255)
     guard a.count > 4, let img = NSImage(contentsOfFile: a[2])?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { fail("cannot read image") }
     let rep = NSBitmapImageRep(cgImage: img)

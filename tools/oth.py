@@ -1,88 +1,86 @@
 #!/usr/bin/env python3
-"""over the hill: change graphics settings from the open GRAPHICS page.
+"""over the hill: read and change graphics settings from the open GRAPHICS page (full screen, 16:10).
 
-  oth.py options "Resolution"        list what a setting offers
-  oth.py set "Resolution=1280 X 720" "Quality=LOW" ...
-  oth.py show
+  oth.py show basic|advanced
+  oth.py set basic Resolution "1280 X 800" left     press the left arrow until the value matches (or right)
 """
-import re, sys, time
+import difflib, os, re, subprocess, sys, tempfile, time
 import ui
 
 T = "over the hill"
+BASIC = dict(zip(["Display", "Resolution", "VSync", "VSync Rate", "Framerate Cap", "Quality", "Anti-Aliasing", "Upscaling Quality"],
+                 [.169, .202, .237, .270, .302, .337, .370, .404]))
+ADVANCED = dict(zip(["Ambient Occlusion", "Bloom", "Film Grain", "Lens Dirt", "Motion Blur", "Lighting Quality", "Volumetric Light",
+                     "Shadow Distance", "Headlight Shadows", "Vegetation Distance", "Vegetation Density", "Post Processing Quality",
+                     "Texture Quality", "Terrain LOD Quality", "Tire Tracks Quality", "Soft Shadow Quality"],
+                    [.169 + .0335 * i for i in range(16)]))
+PAGES = dict(basic=BASIC, advanced=ADVANCED)
 
 
-def rows():
+def cells(ys):
+    """Read the value column at each height, all from one picture."""
     win = ui.find_window(T)
-    items = [i for i in ui.read(win) if i["x"] < 0.47 and i["y"] > 0.1]
-    out = {}
-    for i in items:
-        cy = i["y"] + i["h"] / 2
-        if i["x"] < 0.1:
-            v = [j for j in items if j["x"] > 0.27 and abs(j["y"] + j["h"] / 2 - cy) < 0.012]
-            out[i["text"].strip()] = (re.sub(r"[^\w ()%.:/+-]", "", v[0]["text"]).strip() if v else "", cy)
-    return win, out
+    with tempfile.TemporaryDirectory() as d:
+        full = os.path.join(d, "f.png")
+        ui.shot(win, full)
+        out = []
+        for n, y in enumerate(ys):
+            c = os.path.join(d, f"{n}.png")
+            ui.helper("crop", full, c, .29, y - .013, .134, .026, 1)
+            out.append(subprocess.run(["tesseract", c, "-", "--psm", "7"], capture_output=True, text=True).stdout.strip())
+    return out
 
 
-def step(name, right=True):
-    win, r = rows()
-    key = next((k for k in r if k.lower().startswith(name.lower())), None)
-    if not key:
-        sys.exit(f"no setting {name!r}; found {list(r)}")
+def align(rows):
+    """Move the row heights to match the labels on screen: the layout shifts with the resolution's shape."""
+    seen = [i for i in ui.read(ui.find_window(T)) if i["x"] < .07]
+    diffs = []
+    for k, y in rows.items():
+        for i in seen:
+            if i["text"].strip().lower().startswith(k.lower()) and (k != "VSync" or "rate" not in i["text"].lower()):
+                diffs.append(i["y"] + i["h"] / 2 - y)
+    if len(diffs) < 3:
+        sys.exit("this settings page is not open")
+    d = sorted(diffs)[len(diffs) // 2]
+    return {k: y + d for k, y in rows.items()}
+
+
+def same(a, b):
+    a, b = (re.sub(r"[^a-z0-9]", "", s.lower()) for s in (a, b))
+    if re.search(r"\d{3}", b):
+        return a == b
+    return a == b or difflib.SequenceMatcher(None, a, b).ratio() >= 0.8
+
+
+def press(y, right):
+    win = ui.find_window(T)
     ui.focus(win)
-    y = win["y"] + r[key][1] * win["h"]
-    ui.helper("click", win["x"] + 0.09 * win["w"], y)  # the first click only selects the row
-    time.sleep(0.2)
-    ui.helper("click", win["x"] + (0.437 if right else 0.275) * win["w"], y)
-    time.sleep(0.8)
-    return value(name)
+    for x in (0.09, 0.437 if right else 0.275):   # the first click only selects the row
+        ui.helper("click", win["x"] + x * win["w"], win["y"] + y * win["h"])
+        time.sleep(0.15)
+    time.sleep(0.5)
 
 
-def value(name):
-    r = rows()[1]
-    return next((v[0] for k, v in r.items() if k.lower().startswith(name.lower())), None)
-
-
-def norm(s):
-    return re.sub(r"[\s×х]", lambda m: "" if m.group().isspace() else "x", (s or "").lower())
-
-
-def options(name):
-    start = cur = value(name)
-    seen = [cur]
-    for right in (True, False):   # some lists wrap round, others stop at each end
-        last = value(name)
-        for _ in range(30):
-            cur = step(name, right)
-            if cur == last or (cur in seen and right):
-                break
-            if cur not in seen:
-                seen.append(cur)
-            last = cur
-    set_(name, start)
-    return seen
-
-
-def set_(name, want):
-    for right in (True, False):
-        last = None
-        for _ in range(30):
-            cur = value(name)
-            if norm(cur) == norm(want):
-                return
-            if cur == last:
-                break
-            last = cur
-            step(name, right)
-    sys.exit(f"{name}: could not reach {want!r}, now {value(name)!r}")
+def main():
+    c, page, *a = sys.argv[1:]
+    rows = align(PAGES[page])
+    if c == "show":
+        for k, v in zip(rows, cells(rows.values())):
+            print(f"{k}: {v}")
+        return
+    name, want, side = a
+    seen = []
+    for _ in range(18):
+        seen.append(cells([rows[name]])[0])
+        if same(seen[-1], want):
+            print(f"{name}: {seen[-1]}")
+            return
+        press(rows[name], side == "right")
+        if name in ("Display", "Resolution"):
+            time.sleep(1.5)
+            rows = align(PAGES[page])   # a new shape moves the rows
+    sys.exit(f"{name}: did not reach {want!r}; saw {seen}")
 
 
 if __name__ == "__main__":
-    c, *a = sys.argv[1:] or ["show"]
-    if c == "options":
-        for n in a:
-            print(n, options(n))
-    elif c == "set":
-        for p in a:
-            set_(*p.split("=", 1))
-    for k, v in rows()[1].items():
-        print(f"{k}: {v[0]}")
+    main()
