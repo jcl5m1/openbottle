@@ -8,7 +8,8 @@ home=${OPENBOTTLE_HOME:-$HOME/Library/Application Support/OpenBottle}
 steam_url=https://cdn.cloudflare.steamstatic.com/client/installer/SteamSetup.exe
 steam_dir='drive_c/Program Files (x86)/Steam'
 # Wine can't show drawing done by a separate GPU process, which leaves Steam black.
-steam_args='steamwebhelper.exe=--in-process-gpu'
+# Fewer helper processes also save memory: Wine gives each its own copy of the browser library.
+steam_args='steamwebhelper.exe=--in-process-gpu --renderer-process-limit=1 --enable-features=NetworkServiceInProcess2 --disable-features=AudioServiceOutOfProcess'
 
 die() { echo "openbottle: $*" >&2; exit 1; }
 usage() { cat <<USAGE
@@ -20,6 +21,11 @@ Usage: openbottle <command> [bottle] [args]
   install-steam <bottle>          install Windows Steam
   steam <bottle> [args]           start Steam
   play <bottle> <app-id> [args]   start a Steam game
+  launch <bottle> <app-id> <exe> [args]
+                                  start Steam quietly if needed, then the game's exe
+                                  (exe is relative to steamapps/common)
+  make-app <bottle> <app-id> <exe> <name> <icon.ico> [args]
+                                  make a Mac app in ~/Applications that does 'launch'
   winecfg <bottle>                open Wine settings
   path <bottle>                   print the bottle's folder
   stop <bottle>                   stop everything in this bottle
@@ -55,6 +61,61 @@ wine() {
   /usr/bin/env -i "${pass[@]}" "$runtime/bin/wine" "$@"
 }
 
+note() { echo "$1"; /usr/bin/osascript -e 'on run a' -e 'display notification (item 1 of a) with title "OpenBottle"' -e 'end run' "$1" >/dev/null 2>&1 || true; }
+running() { # is this .exe running? Wine shows either the Mac path or the C: path
+local all; all=$(ps -axo command= | grep -v '^/bin/bash')   # read it all first: with pipefail, an early 'grep -q' exit looks like a failure
+  grep -qF -e "$WINEPREFIX/$steam_dir/$1" -e "C:\\Program Files (x86)\\Steam\\${1//\//\\}" <<<"$all"
+}
+launch() { # app-id exe [args]
+  local id=$1 exe=$2 log="$WINEPREFIX/$steam_dir/logs/connection_log.txt" before now i; shift 2
+  case $id in ''|*[!0-9]*) die "launch needs a numeric Steam app id";; esac
+  [ -f "$WINEPREFIX/$steam_dir/steamapps/common/$exe" ] || die "game not found: $exe"
+  if running "steamapps/common/$exe"; then note "The game is already running."; return; fi
+  if ! running steam.exe; then
+    note "Starting Steam, then the game. This takes about a minute."
+    before=$(grep -c 'processing complete' "$log" 2>/dev/null || true)
+    (export OPENBOTTLE_APPEND_ARGS=$steam_args; wine "$WINEPREFIX/$steam_dir/steam.exe" -cef-disable-gpu -cef-disable-sandbox -silent >/dev/null 2>&1 &)
+    for i in $(seq 1 45); do  # until Steam has signed in; offline, carry on after the wait
+      sleep 1; now=$(grep -c 'processing complete' "$log" 2>/dev/null || true)
+      [ "${now:-0}" != "${before:-0}" ] && break
+    done
+    sleep 3
+  fi
+  cd "$(dirname "$WINEPREFIX/$steam_dir/steamapps/common/$exe")"
+  (export SteamAppId=$id; wine "$WINEPREFIX/$steam_dir/steamapps/common/$exe" "$@" >"$home/last-launch.log" 2>&1 &)
+}
+make_app() { # bottle app-id exe name icon [args]
+  local bottle=$1 id=$2 exe=$3 name=$4 icon=$5 app tmp n; shift 5
+  case $name in ''|.*|*/*|*[\<\&]*) die "invalid app name '$name'";; esac
+  app="$HOME/Applications/$name.app"; [ -e "$app" ] && die "$app already exists"
+  [ -f "$icon" ] || die "no icon at $icon"
+  mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+  { echo '#!/bin/bash'; printf 'exec %q launch' "$root/bin/openbottle"; printf ' %q' "$bottle" "$id" "$exe" "$@"; echo; } > "$app/Contents/MacOS/launch"
+  chmod +x "$app/Contents/MacOS/launch"
+  tmp=$(mktemp -d); mkdir "$tmp/i.iconset"
+  for n in 16 32 128 256 512; do
+    sips -s format png -z $n $n "$icon" --out "$tmp/i.iconset/icon_${n}x$n.png" >/dev/null
+    sips -s format png -z $((n*2)) $((n*2)) "$icon" --out "$tmp/i.iconset/icon_${n}x$n@2x.png" >/dev/null
+  done
+  iconutil -c icns "$tmp/i.iconset" -o "$app/Contents/Resources/app.icns"; rm -r "$tmp"
+  cat > "$app/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>$name</string>
+<key>CFBundleIdentifier</key><string>org.openbottle.app$id</string>
+<key>CFBundleExecutable</key><string>launch</string>
+<key>CFBundleIconFile</key><string>app</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>1.0</string>
+<key>LSRequiresNativeExecution</key><true/>
+<key>LSUIElement</key><true/>
+</dict></plist>
+PLIST
+  codesign -s - --force "$app" 2>/dev/null || true
+  echo "Created $app"
+}
+
 cmd=${1:-help}; [ $# -gt 0 ] && shift
 case $cmd in
   create)
@@ -75,6 +136,8 @@ case $cmd in
     wine "$WINEPREFIX/$steam_dir/steam.exe" -cef-disable-gpu -cef-disable-sandbox "$@";;
   play) need "${1:-}"; export OPENBOTTLE_APPEND_ARGS=${OPENBOTTLE_APPEND_ARGS:-$steam_args}; case ${2:-} in ''|*[!0-9]*) die "play needs a numeric Steam app id";; esac
     wine "$WINEPREFIX/$steam_dir/steam.exe" -cef-disable-gpu -cef-disable-sandbox -applaunch "${@:2}";;
+  launch) need "${1:-}"; shift; [ $# -ge 2 ] || die "launch needs an app id and an exe"; launch "$@";;
+  make-app) need "${1:-}"; [ $# -ge 5 ] || die "make-app needs: bottle app-id exe name icon"; make_app "$@";;
   winecfg) need "${1:-}"; wine winecfg;;
   path) need "${1:-}"; echo "$WINEPREFIX";;
   stop) need "${1:-}"; "$runtime/bin/wineserver" -k || true;;

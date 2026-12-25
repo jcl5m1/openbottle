@@ -42,3 +42,9 @@ sign-in window black. The second patch adds `OPENBOTTLE_APPEND_ARGS`, for exampl
 - Direct3D 12 isn't supported. Direct3D 9 uses Wine's own, slower path.
 - Everything here is Intel code and depends on Rosetta.
 - Kernel-level anti-cheat won't work.
+
+## Mac app icons
+
+`openbottle make-app <bottle> <app-id> <exe> <name> <icon.ico> [args]` makes an app in `~/Applications`.
+Opening it starts Steam in the background if needed, waits for sign-in, then starts the game.
+The app calls this checkout of OpenBottle, so make it again if you move the folder.
