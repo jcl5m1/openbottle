@@ -62,6 +62,19 @@ wine() {
 }
 
 note() { echo "$1"; /usr/bin/osascript -e 'on run a' -e 'display notification (item 1 of a) with title "OpenBottle"' -e 'end run' "$1" >/dev/null 2>&1 || true; }
+screens() { /usr/bin/osascript -l JavaScript -e 'ObjC.import("AppKit"); var s=$.NSScreen.screens,o=[]; for(var i=0;i<s.count;i++){var f=s.objectAtIndex(i).frame; o.push([f.origin.x,f.origin.y,f.size.width,f.size.height].join(","))} o.join(" ")'; }
+fresh_screens() { # Wine remembers the screens from when its server started, so restart it if they have changed
+  local f="$WINEPREFIX/openbottle.screens" now i; now=$(screens)
+  if running steam.exe; then
+    [ "$now" = "$(cat "$f" 2>/dev/null)" ] && return
+    if ps -axo command= | grep -v '^/bin/bash' | grep -F -e 'steamapps/common/' -e 'steamapps\\common\\' | grep -vqF UnityCrashHandler; then return; fi  # another game is open
+    note "The display has changed. Restarting Steam."
+    (wine "$WINEPREFIX/$steam_dir/steam.exe" -shutdown >/dev/null 2>&1 &)
+    for i in $(seq 1 20); do running steam.exe || break; sleep 1; done
+  fi
+  "$runtime/bin/wineserver" -k 2>/dev/null || true; "$runtime/bin/wineserver" -w 2>/dev/null || true
+  echo "$now" > "$f"
+}
 running() { # is this .exe running? Wine shows either the Mac path or the C: path
 local all; all=$(ps -axo command= | grep -v '^/bin/bash')   # read it all first: with pipefail, an early 'grep -q' exit looks like a failure
   grep -qF -e "$WINEPREFIX/$steam_dir/$1" -e "C:\\Program Files (x86)\\Steam\\${1//\//\\}" <<<"$all"
@@ -71,6 +84,7 @@ launch() { # app-id exe [args]
   case $id in ''|*[!0-9]*) die "launch needs a numeric Steam app id";; esac
   [ -f "$WINEPREFIX/$steam_dir/steamapps/common/$exe" ] || die "game not found: $exe"
   if running "steamapps/common/$exe"; then note "The game is already running."; return; fi
+  fresh_screens
   if ! running steam.exe; then
     note "Starting Steam, then the game. This takes about a minute."
     before=$(grep -c 'processing complete' "$log" 2>/dev/null || true)
