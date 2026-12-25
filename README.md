@@ -62,3 +62,12 @@ the drive. Move `bottles` (from `~/Library/Application Support/OpenBottle`),
 `runtime` and `vendor` into it, leave symlinks behind, and put the image's path
 in `~/Library/Application Support/OpenBottle/disk`. The image is then opened
 when needed, and `launch` keeps the last 10 save backups on the Mac.
+
+## License
+
+OpenBottle is under the [Apache License 2.0](LICENSE), except for `patches/`.
+The patches modify Wine, so they are under Wine's license, the
+[GNU LGPL 2.1](patches/LICENSE) or any later version.
+
+Wine, DXMT and llvm-mingw are not included. `scripts/fetch.sh` downloads them,
+and each keeps its own license. Not affiliated with Wine, CodeWeavers or Valve.
